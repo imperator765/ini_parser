@@ -44,6 +44,7 @@ ini_set '' 'key with spaces' '-n' key
 assert_equal "$(ini_get '' 'key with spaces' key)" '-n' 'returns values that look like shell options'
 assert_equal "$(ini_list_options '' key)" 'key with spaces' 'lists global options'
 ini_remove '' 'key with spaces' key
+assert_equal "${#key[@]}" 0 'removing the last global option clears its index'
 if ini_has_section '' key; then
     fail 'removes a global option'
 fi
@@ -88,10 +89,17 @@ assert_equal "$(ini_get 'New Section' empty reloaded)" '' 'writes new sections w
 : > "$work_dir/empty.ini"
 declare -A empty=()
 ini_parse "$work_dir/empty.ini" empty
+sections=$(ini_list_sections empty)
+options=$(ini_list_options missing empty)
+assert_equal "$sections" '' 'listing an empty configuration succeeds with nounset'
+assert_equal "$options" '' 'listing a missing section succeeds with nounset'
 ini_save "$work_dir/empty.ini" empty
+assert_equal "${#empty[@]}" 0 'an empty file creates no index entries'
 [[ ! -s $work_dir/empty.ini ]] || fail 'saves an empty file'
 
 if (
+    # ini_save calls this override to simulate a failed rename.
+    # shellcheck disable=SC2317
     mv() { return 1; }
     ini_save "$config" ini_data
 ); then
@@ -171,6 +179,7 @@ if ini_set Added name ' trim ' indexed 2>/dev/null; then fail 'accepted a value 
 assert_equal "$(declare -p indexed)" "$before" 'invalid keys and values leave indexes intact'
 declare -A unindexed=(["[s]key"]=value)
 if ini_save "$work_dir/merge.ini" unindexed 2>/dev/null; then fail 'saved an unindexed array'; fi
+assert_equal "${unindexed["[s]key"]}" value 'a failed save preserves the input array'
 grep -Fxq 'y=new' "$work_dir/merge.ini" || fail 'unindexed save damaged the destination'
 ln -s "$work_dir/merge.ini" "$work_dir/link.ini"
 if ini_save "$work_dir/link.ini" indexed 2>/dev/null; then fail 'replaced a symbolic link'; fi

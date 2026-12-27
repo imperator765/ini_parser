@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: ShellCheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck -x -P SCRIPTDIR ini_parser.sh tests/*.sh
+
+  test:
+    name: Bash (${{ matrix.version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: system
+          - version: '4.3.30'
+            sha256: 317881019bbf2262fb814b7dd8e40632d13c3608d2f237800a8828fbb8a640dd
+          - version: '5.3'
+            sha256: 0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the selected Bash release
+        if: matrix.version != 'system'
+        working-directory: ${{ runner.temp }}
+        env:
+          VERSION: ${{ matrix.version }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          curl -fsSL --retry 3 "https://ftp.gnu.org/gnu/bash/bash-$VERSION.tar.gz" -o bash.tar.gz
+          echo "$SHA256  bash.tar.gz" | sha256sum --check
+          tar -xzf bash.tar.gz
+          cd "bash-$VERSION"
+          ./configure --disable-nls --without-bash-malloc
+          make -j2 bash
+          echo "TEST_BASH=$PWD/bash" >> "$GITHUB_ENV"
+      - name: Check syntax and run regression tests
+        run: |
+          interpreter="${TEST_BASH:-bash}"
+          "$interpreter" --version
+          for script in ini_parser.sh tests/*.sh; do
+            "$interpreter" -n "$script"
+          done
+          "$interpreter" tests/ini_parser_test.sh
+          "$interpreter" -O nocasematch tests/ini_parser_test.sh

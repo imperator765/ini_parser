@@ -44,13 +44,13 @@ __ini_decode_line() {
 __ini_append() {
     local __ini_tail=${__ini_data[tail:$1]-}
     if [[ -n $__ini_tail ]]; then
-        __ini_data[next:$__ini_tail]=$2
+        __ini_data["next:$__ini_tail"]=$2
     else
-        __ini_data[head:$1]=$2
+        __ini_data["head:$1"]=$2
     fi
-    __ini_data[prev:$2]=$__ini_tail
-    __ini_data[next:$2]=''
-    __ini_data[tail:$1]=$2
+    __ini_data["prev:$2"]=$__ini_tail
+    __ini_data["next:$2"]=''
+    __ini_data["tail:$1"]=$2
 }
 
 # In Bash 5.1, assoc_expand_once prevents unset from expanding the subscript variable.
@@ -73,14 +73,14 @@ __ini_unlink() {
         return
     fi
     if [[ -n $__ini_prev ]]; then
-        __ini_data[next:$__ini_prev]=$__ini_next
+        __ini_data["next:$__ini_prev"]=$__ini_next
     else
-        __ini_data[head:$1]=$__ini_next
+        __ini_data["head:$1"]=$__ini_next
     fi
     if [[ -n $__ini_next ]]; then
-        __ini_data[prev:$__ini_next]=$__ini_prev
+        __ini_data["prev:$__ini_next"]=$__ini_prev
     else
-        __ini_data[tail:$1]=$__ini_prev
+        __ini_data["tail:$1"]=$__ini_prev
     fi
     __ini_erase "prev:$2" "next:$2"
 }
@@ -101,6 +101,8 @@ __ini_put() {
 # Validate the entire file before merging entries into the array in file order.
 ini_parse() {
     local __ini_file=$1
+    # The argument names an associative array in the caller.
+    # shellcheck disable=SC2178
     local -n __ini_data=$2
     if [[ ! -f $__ini_file ]]; then
         printf "Error: File '%s' not found.\n" "$__ini_file" >&2
@@ -137,6 +139,8 @@ ini_parse() {
 }
 
 ini_get() {
+    # The argument names an associative array in the caller.
+    # shellcheck disable=SC2178
     local -n __ini_data=$3
     local __ini_index="[$1]$2"
     if [[ $1 == *'['* || $1 == *']'* || ! ${__ini_data[$__ini_index]+set} ]]; then
@@ -203,7 +207,7 @@ ini_list_options() {
         __ini_index=${__ini_data[next:$__ini_index]-}
     done
     local IFS=' '
-    printf '%s\n' "${__ini_options[*]}"
+    printf '%s\n' "${__ini_options[*]-}"
 }
 
 ini_list_sections() {
@@ -215,7 +219,7 @@ ini_list_sections() {
         __ini_section=${__ini_data[next:$__ini_section]-}
     done
     local IFS=' '
-    printf '%s\n' "${__ini_names[*]}"
+    printf '%s\n' "${__ini_names[*]-}"
 }
 
 ini_has_section() {
