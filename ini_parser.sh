@@ -1,219 +1,345 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 
-# クリーンアップ用関数
-cleanup() {
-    [[ -f $temp_file ]] && rm -f "$temp_file"
-}
-trap cleanup EXIT
+# Requires Bash 4.3 or later. Pass the name of an empty associative array
+# declared with declare -A. Use the API to keep values and indexes in sync.
+# The library reserves the __ini_ prefix for internal variables.
+# Use an empty section name for global options.
 
-# iniファイルを読み込んで連想配列に格納する関数
-ini_parse() {
-    local ini_file=$1
-    declare -n ini_data=$2
+# Set the caller's __ini_type, __ini_field and __ini_value as applicable.
+__ini_decode_line() {
+    local __ini_text=${1%$'\r'}
+    __ini_text=${__ini_text#"${__ini_text%%[![:blank:]]*}"}
+    __ini_text=${__ini_text%"${__ini_text##*[![:blank:]]}"}
 
-    if [[ ! -f $ini_file ]]; then
-        echo "Error: File '$ini_file' not found." >&2
-        return 1
-    fi
-
-    local section=""
-    local line_number=0
-
-    while IFS= read -r line || [ -n "$line" ]; do
-        ((line_number++))
-        line=$(echo "$line" | sed 's/^[ \t]*//;s/[ \t]*$//') # 空白をトリム
-
-        if [[ $line =~ ^\[([^\]]*)\]$ ]]; then
-            section="${BASH_REMATCH[1]}"
-            # セクション名に `[` または `]` を含めない
-            if [[ $section == *"["* || $section == *"]"* ]]; then
-                echo "Error: Section name '$section' contains '[' or ']' at $ini_file:$line_number" >&2
-                return 1
+    case $__ini_text in
+        ''|\;*|\#*)
+            __ini_type=ignored
+            ;;
+        \[*\])
+            __ini_type=section
+            __ini_field=$__ini_text
+            local __ini_name=${__ini_text:1:-1}
+            if [[ $__ini_name == *'['* || $__ini_name == *']'* ]]; then
+                __ini_type=invalid
             fi
-        elif [[ $line =~ ^[;#] || -z $line ]]; then
-            continue
-        elif [[ $line =~ ^([^=]+)=(.*)$ ]]; then
-            local key=$(echo "${BASH_REMATCH[1]}" | sed 's/^[ \t]*//;s/[ \t]*$//')
-            local value=$(echo "${BASH_REMATCH[2]}" | sed 's/^[ \t]*//;s/[ \t]*$//')
-            ini_data["[$section]$key"]="$value"
-        else
-            echo "Error: Invalid line at $ini_file:$line_number: $line" >&2
-            return 1
-        fi
-    done < "$ini_file"
+            ;;
+        [!=]*=*)
+            __ini_type=option
+            __ini_field=${__ini_text%%=*}
+            __ini_field=${__ini_field%"${__ini_field##*[![:blank:]]}"}
+            __ini_value=${__ini_text#*=}
+            __ini_value=${__ini_value#"${__ini_value%%[![:blank:]]*}"}
+            ;;
+        *)
+            __ini_type=invalid
+            ;;
+    esac
 }
 
-# セクションとオプションの値を取得する関数
-ini_get() {
-    declare -n ini_data=$3
-    local section=$1
-    local option=$2
-    local value="${ini_data["[$section]$option"]}"
-    if [[ -z $value ]]; then
-        echo "Error: Section '$section' or option '$option' not found." >&2
-        return 1
-    fi
-    echo "$value"
-}
-
-# セクションとオプションの値を設定する関数
-ini_set() {
-    declare -n ini_data=$4
-    local section=$1
-    local option=$2
-    local value=$3
-    if [[ -z $section || -z $option ]]; then
-        echo "Error: Section and option must be provided." >&2
-        return 1
-    fi
-    if [[ $section == *"["* || $section == *"]"* ]]; then
-        echo "Error: Section name '$section' contains '[' or ']'" >&2
-        return 1
-    fi
-    ini_data["[$section]$option"]="$value"
-}
-
-# セクションとオプションの値を削除する関数
-ini_remove() {
-    declare -n ini_data=$3
-    local section=$1
-    local option=$2
-    if [[ -z $section || -z $option ]]; then
-        echo "Error: Section and option must be provided." >&2
-        return 1
-    fi
-    unset ini_data["[$section]$option"]
-}
-
-# セクション全体を削除する関数
-ini_remove_section() {
-    declare -n ini_data=$2
-    local section=$1
-    if [[ -z $section ]]; then
-        echo "Error: Section must be provided." >&2
-        return 1
-    fi
-    for key in "${!ini_data[@]}"; do
-        if [[ $key == "[$section]"* ]]; then
-            unset ini_data["$key"]
-        fi
-    done
-}
-
-# 指定されたセクションのオプションをリスト表示する関数
-ini_list_options() {
-    declare -n ini_data=$2
-    local section=$1
-    if [[ -z $section ]]; then
-        echo "Error: Section must be provided." >&2
-        return 1
-    fi
-    local options=()
-    for key in "${!ini_data[@]}"; do
-        if [[ $key == "[$section]"* ]]; then
-            options+=("${key#*\]}")
-        fi
-    done
-    echo "${options[@]}"
-}
-
-# 指定されたセクションが存在するか確認する関数
-ini_has_section() {
-    declare -n ini_data=$2
-    local section=$1
-    if [[ -z $section ]]; then
-        echo "Error: Section must be provided." >&2
-        return 1
-    fi
-    for key in "${!ini_data[@]}"; do
-        if [[ $key == "[$section]"* ]]; then
-            return 0
-        fi
-    done
-    return 1
-}
-
-# 指定されたセクションとオプションが存在するか確認する関数
-ini_has_option() {
-    declare -n ini_data=$3
-    local section=$1
-    local option=$2
-    if [[ -z $section || -z $option ]]; then
-        echo "Error: Section and option must be provided." >&2
-        return 1
-    fi
-    if [[ -n ${ini_data["[$section]$option"]} ]]; then
-        return 0
+# The array stores values under [section]option alongside the list indexes.
+# An empty parent owns the section list. Each [section] owns its option list.
+# Every node has a prev entry, even at the head, so it doubles as a membership test.
+# These helpers share the caller's __ini_data nameref.
+__ini_append() {
+    local __ini_tail=${__ini_data[tail:$1]-}
+    if [[ -n $__ini_tail ]]; then
+        __ini_data[next:$__ini_tail]=$2
     else
-        return 1
+        __ini_data[head:$1]=$2
+    fi
+    __ini_data[prev:$2]=$__ini_tail
+    __ini_data[next:$2]=''
+    __ini_data[tail:$1]=$2
+}
+
+# In Bash 5.1, assoc_expand_once prevents unset from expanding the subscript variable.
+__ini_erase() {
+    local __ini_key __ini_restore=0
+    if [[ :$BASHOPTS: == *:assoc_expand_once:* ]]; then
+        shopt -u assoc_expand_once
+        __ini_restore=1
+    fi
+    for __ini_key in "$@"; do
+        unset -v '__ini_data[$__ini_key]'
+    done
+    if (( __ini_restore )); then shopt -s assoc_expand_once; fi
+}
+
+__ini_unlink() {
+    local __ini_prev=${__ini_data[prev:$2]} __ini_next=${__ini_data[next:$2]}
+    if [[ -z $__ini_prev && -z $__ini_next ]]; then
+        __ini_erase "head:$1" "tail:$1" "prev:$2" "next:$2"
+        return
+    fi
+    if [[ -n $__ini_prev ]]; then
+        __ini_data[next:$__ini_prev]=$__ini_next
+    else
+        __ini_data[head:$1]=$__ini_next
+    fi
+    if [[ -n $__ini_next ]]; then
+        __ini_data[prev:$__ini_next]=$__ini_prev
+    else
+        __ini_data[tail:$1]=$__ini_prev
+    fi
+    __ini_erase "prev:$2" "next:$2"
+}
+
+# $1 includes the section brackets. An empty $2 registers only the section.
+__ini_put() {
+    if [[ ! ${__ini_data[prev:$1]+set} ]]; then
+        __ini_append '' "$1"
+    fi
+    if [[ -n $2 ]]; then
+        if [[ ! ${__ini_data[prev:$1$2]+set} ]]; then
+            __ini_append "$1" "$1$2"
+        fi
+        __ini_data[$1$2]=$3
     fi
 }
 
-# iniファイルに保存する関数
-ini_save() {
-    declare -n ini_data=$2
-    local ini_file=$1
-    local temp_file=$(mktemp) || { echo "Error: Unable to create temp file." >&2; return 1; }
+# Validate the entire file before merging entries into the array in file order.
+ini_parse() {
+    local __ini_file=$1
+    local -n __ini_data=$2
+    if [[ ! -f $__ini_file ]]; then
+        printf "Error: File '%s' not found.\n" "$__ini_file" >&2
+        return 1
+    fi
 
-    local section=""
+    local __ini_line __ini_type __ini_field __ini_value __ini_pos __ini_section='[]'
+    local __ini_number=0
+    local -a __ini_fields=() __ini_values=()
+    while IFS= read -r __ini_line || [[ -n $__ini_line ]]; do
+        __ini_number=$((__ini_number + 1))
+        __ini_decode_line "$__ini_line"
+        case $__ini_type in
+            section) __ini_fields[__ini_number]=$__ini_field ;;
+            option)
+                __ini_fields[__ini_number]=$__ini_field
+                __ini_values[__ini_number]=$__ini_value
+                ;;
+            invalid)
+                printf 'Error: Invalid line at %s:%d: %s\n' "$__ini_file" "$__ini_number" "$__ini_line" >&2
+                return 1
+                ;;
+        esac
+    done < "$__ini_file" || return 1
 
-    while IFS= read -r line || [ -n "$line" ]; do
-        if [[ $line =~ ^\[([^\]]*)\]$ ]]; then
-            section="${BASH_REMATCH[1]}"
-            if ! ini_has_section "$section" ini_data; then
-                continue
-            fi
-            echo "$line" >> "$temp_file"
-        elif [[ $line =~ ^[;#] || -z $line ]]; then
-            echo "$line" >> "$temp_file"
-        elif [[ $line =~ ^([^=]+)=(.*)$ ]]; then
-            local key=$(echo "${BASH_REMATCH[1]}" | sed 's/^[ \t]*//;s/[ \t]*$//')
-            if ! ini_has_section "$section" ini_data; then
-                continue
-            fi
-            local value="${ini_data["[$section]$key"]}"
-            if [[ -n $value ]]; then
-                echo "$key=$value" >> "$temp_file"
-                unset ini_data["[$section]$key"]
-            else
-                if ! ini_has_option "$section" "$key" ini_data; then
-                    echo "$line" >> "$temp_file"
+    for __ini_pos in "${!__ini_fields[@]}"; do
+        if [[ ${__ini_values[__ini_pos]+set} ]]; then
+            __ini_put "$__ini_section" "${__ini_fields[__ini_pos]}" "${__ini_values[__ini_pos]}"
+        else
+            __ini_section=${__ini_fields[__ini_pos]}
+            __ini_put "$__ini_section" '' ''
+        fi
+    done
+}
+
+ini_get() {
+    local -n __ini_data=$3
+    local __ini_index="[$1]$2"
+    if [[ $1 == *'['* || $1 == *']'* || ! ${__ini_data[$__ini_index]+set} ]]; then
+        printf "Error: Section '%s' or option '%s' not found.\n" "$1" "$2" >&2
+        return 1
+    fi
+    printf '%s\n' "${__ini_data[$__ini_index]}"
+}
+
+ini_set() {
+    local -n __ini_data=$4
+    local __ini_type __ini_field __ini_value
+    if [[ $1 == *'['* || $1 == *']'* || $1 == *$'\n'* || $1 == *$'\r'* ]]; then
+        printf 'Error: Invalid section name.\n' >&2
+        return 1
+    fi
+    # Accept only keys and values that survive a save and reload unchanged.
+    __ini_decode_line "$2=$3"
+    if [[ $2$3 == *$'\n'* || $2$3 == *$'\r'* || $__ini_type != option ||
+          $__ini_field != "$2" || $__ini_value != "$3" ]]; then
+        printf 'Error: Option or value cannot be represented in INI format.\n' >&2
+        return 1
+    fi
+    __ini_put "[$1]" "$2" "$3"
+}
+
+ini_remove() {
+    local -n __ini_data=$3
+    local __ini_section="[$1]" __ini_index="[$1]$2"
+    if [[ -z $2 || $1 == *'['* || $1 == *']'* ]]; then
+        printf 'Error: Invalid section or option name.\n' >&2
+        return 1
+    fi
+    [[ ${__ini_data[prev:$__ini_index]+set} ]] || return 0
+    __ini_unlink "$__ini_section" "$__ini_index"
+    __ini_erase "$__ini_index"
+    if [[ ! ${__ini_data[head:$__ini_section]+set} ]]; then
+        __ini_unlink '' "$__ini_section"
+    fi
+}
+
+ini_remove_section() {
+    local -n __ini_data=$2
+    local __ini_section="[$1]" __ini_index __ini_next
+    [[ $1 != *'['* && $1 != *']'* ]] || return 1
+    [[ ${__ini_data[prev:$__ini_section]+set} ]] || return 0
+    __ini_index=${__ini_data[head:$__ini_section]-}
+    while [[ -n $__ini_index ]]; do
+        __ini_next=${__ini_data[next:$__ini_index]-}
+        __ini_erase "$__ini_index" "prev:$__ini_index" "next:$__ini_index"
+        __ini_index=$__ini_next
+    done
+    __ini_erase "head:$__ini_section" "tail:$__ini_section"
+    __ini_unlink '' "$__ini_section"
+}
+
+ini_list_options() {
+    local -n __ini_data=$2
+    local __ini_section="[$1]"
+    local __ini_index=${__ini_data[head:$__ini_section]-}
+    local -a __ini_options=()
+    while [[ -n $__ini_index ]]; do
+        __ini_options+=("${__ini_index#*\]}")
+        __ini_index=${__ini_data[next:$__ini_index]-}
+    done
+    local IFS=' '
+    printf '%s\n' "${__ini_options[*]}"
+}
+
+ini_list_sections() {
+    local -n __ini_data=$1
+    local __ini_section=${__ini_data[head:]-}
+    local -a __ini_names=()
+    while [[ -n $__ini_section ]]; do
+        __ini_names+=("${__ini_section:1:-1}")
+        __ini_section=${__ini_data[next:$__ini_section]-}
+    done
+    local IFS=' '
+    printf '%s\n' "${__ini_names[*]}"
+}
+
+ini_has_section() {
+    local -n __ini_data=$2
+    local __ini_section="[$1]"
+    [[ $1 != *'['* && $1 != *']'* && ${__ini_data[prev:$__ini_section]+set} ]]
+}
+
+ini_has_option() {
+    local -n __ini_data=$3
+    local __ini_index="[$1]$2"
+    [[ $1 != *'['* && $1 != *']'* && ${__ini_data[$__ini_index]+set} ]]
+}
+
+# Scan the destination once to map lines to nodes and options to their last line.
+# An entry in __ini_original identifies an option even when its value is empty.
+__ini_index_lines() {
+    local __ini_pos __ini_type __ini_field __ini_value __ini_section='[]'
+    for __ini_pos in "${!__ini_lines[@]}"; do
+        __ini_decode_line "${__ini_lines[__ini_pos]}"
+        case $__ini_type in
+            section)
+                __ini_end[$__ini_section]=$((__ini_pos - 1))
+                __ini_section=$__ini_field
+                __ini_nodes[__ini_pos]=$__ini_section
+                ;;
+            option)
+                __ini_nodes[__ini_pos]=$__ini_section$__ini_field
+                __ini_original[__ini_pos]=$__ini_value
+                __ini_last_line[$__ini_section$__ini_field]=$__ini_pos
+                ;;
+        esac
+    done
+    __ini_end[$__ini_section]=$((${#__ini_lines[@]} - 1))
+}
+
+# Append missing keys at the end of an existing section or after a new header.
+__ini_write_additions() {
+    local __ini_index=${__ini_data[head:$1]-}
+    while [[ -n $__ini_index ]]; do
+        if [[ ! ${__ini_last_line[$__ini_index]+set} ]]; then
+            printf '%s=%s%s' "${__ini_index#*\]}" "${__ini_data[$__ini_index]}" "$__ini_newline" || return 1
+        fi
+        __ini_index=${__ini_data[next:$__ini_index]-}
+    done
+}
+
+__ini_render() {
+    local __ini_section='[]' __ini_pos __ini_line __ini_index __ini_cr
+    if [[ ${__ini_end[$__ini_section]} == -1 ]]; then
+        if [[ ${__ini_data[prev:$__ini_section]+set} && ! ${__ini_data[head:$__ini_section]+set} ]]; then
+            printf '[]%s' "$__ini_newline" || return 1
+        fi
+        __ini_write_additions "$__ini_section" || return 1
+    fi
+    for __ini_pos in "${!__ini_lines[@]}"; do
+        __ini_line=${__ini_lines[__ini_pos]}
+        __ini_index=${__ini_nodes[__ini_pos]-}
+        if [[ ${__ini_original[__ini_pos]+set} ]]; then
+            if [[ ${__ini_data[$__ini_index]+set} ]]; then
+                if [[ ${__ini_last_line[$__ini_index]} == "$__ini_pos" &&
+                      ${__ini_data[$__ini_index]} != "${__ini_original[__ini_pos]}" ]]; then
+                    __ini_cr=''
+                    if [[ $__ini_line == *$'\r' ]]; then __ini_cr=$'\r'; fi
+                    __ini_line="${__ini_index#*\]}=${__ini_data[$__ini_index]}$__ini_cr"
                 fi
+                printf '%s\n' "$__ini_line" || return 1
+            fi
+        elif [[ -n $__ini_index ]]; then
+            __ini_section=$__ini_index
+            if [[ ${__ini_data[prev:$__ini_section]+set} ]]; then
+                printf '%s\n' "$__ini_line" || return 1
             fi
         else
-            echo "$line" >> "$temp_file"
+            printf '%s\n' "$__ini_line" || return 1
         fi
-    done < "$ini_file"
-
-    # 追加のセクションとオプションを追加
-    local sections=$(ini_list_sections ini_data)
-    for section in $sections; do
-        if ! ini_has_section "$section" ini_data; then
-            continue
-        fi
-        echo "[$section]" >> "$temp_file"
-        for key in "${!ini_data[@]}"; do
-            if [[ $key == "[$section]"* ]]; then
-                local option=${key#*\]}
-                echo "$option=${ini_data[$key]}" >> "$temp_file"
-                unset ini_data["$key"]
-            fi
-        done
-    done
-
-    mv "$temp_file" "$ini_file" || { echo "Error: Unable to move temp file to $ini_file." >&2; return 1; }
-}
-
-# セクションを取得する関数
-ini_list_sections() {
-    declare -n ini_data=$1
-    local sections=()
-    for key in "${!ini_data[@]}"; do
-        local section=${key%%\]*}
-        section=${section#\[}
-        if [[ ! " ${sections[*]} " =~ " ${section} " ]]; then
-            sections+=("$section")
+        if [[ ${__ini_end[$__ini_section]} == "$__ini_pos" ]]; then
+            __ini_write_additions "$__ini_section" || return 1
         fi
     done
-    echo "${sections[@]}"
+
+    __ini_section=${__ini_data[head:]-}
+    while [[ -n $__ini_section ]]; do
+        if [[ ! ${__ini_end[$__ini_section]+set} ]]; then
+            printf '%s%s' "$__ini_section" "$__ini_newline" || return 1
+            __ini_write_additions "$__ini_section" || return 1
+        fi
+        __ini_section=${__ini_data[next:$__ini_section]-}
+    done
 }
+
+# Use the destination file as a template. Saving requires GNU coreutils.
+ini_save() (
+    local __ini_file=$1
+    local -n __ini_data=$2
+    local -a __ini_lines=() __ini_nodes=() __ini_original=()
+    local -A __ini_last_line=() __ini_end=()
+    local __ini_newline=$'\n'
+    shopt -u nocasematch
+    if [[ ! ${__ini_data[head:]+set} && ${#__ini_data[@]} != 0 ]]; then
+        printf 'Error: Missing INI index. Initialize the array with ini_parse or ini_set.\n' >&2
+        return 1
+    fi
+    if [[ -L $__ini_file || ( -e $__ini_file && ! -f $__ini_file ) ]]; then
+        printf "Error: '%s' is a symlink or not a regular file.\n" "$__ini_file" >&2
+        return 1
+    fi
+    if [[ -f $__ini_file ]]; then
+        mapfile -t __ini_lines < "$__ini_file" || return 1
+        if [[ ${__ini_lines[0]-} == *$'\r' ]]; then
+            __ini_newline=$'\r\n'
+        fi
+    fi
+    __ini_index_lines || return 1
+
+    local __ini_dir=. __ini_temp
+    if [[ $__ini_file == */* ]]; then
+        __ini_dir=${__ini_file%/*}
+    fi
+    __ini_temp=$(mktemp -- "$__ini_dir/.ini-parser.XXXXXX") || return 1
+    trap 'rm -f -- "$__ini_temp"' EXIT
+    __ini_render > "$__ini_temp" || return 1
+    if [[ -f $__ini_file ]]; then
+        chmod --reference="$__ini_file" -- "$__ini_temp" || return 1
+    fi
+    mv -fT -- "$__ini_temp" "$__ini_file"
+)
