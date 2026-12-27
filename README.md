@@ -80,6 +80,8 @@ destination once and discards the temporary line index when it finishes.
 bash tests/ini_parser_test.sh
 ```
 
+See [Contributing](CONTRIBUTING.md) for local checks and pull request guidelines.
+
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
