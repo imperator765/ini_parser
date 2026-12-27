@@ -98,8 +98,30 @@ __ini_put() {
     fi
 }
 
-# Validate the entire file before merging entries into the array in file order.
+# Check the destination before clearing it. Use a case-sensitive test for
+# the array attribute even when the caller has enabled nocasematch.
+__ini_check_array() {
+    local __ini_decl
+    if [[ -z $1 || $1 == __ini_* || $1 == *[!a-zA-Z0-9_]* ]] ||
+       ! __ini_decl=$(declare -p -- "$1" 2>/dev/null) ||
+       [ "${__ini_decl%%=*}" != "declare -$2 $1" ]; then
+        printf 'Error: Expected an array declared with declare -%s.\n' "$2" >&2
+        return 1
+    fi
+}
+
+# Merge settings into the caller's configuration.
 ini_parse() {
+    __ini_read "$1" "$2" merge
+}
+
+# Replace the configuration only after the entire file passes validation.
+ini_reload() {
+    __ini_check_array "$2" A || return 1
+    __ini_read "$1" "$2" replace
+}
+
+__ini_read() {
     local __ini_file=$1
     # The argument names an associative array in the caller.
     # shellcheck disable=SC2178
@@ -128,6 +150,9 @@ ini_parse() {
         esac
     done < "$__ini_file" || return 1
 
+    if [[ $3 == replace ]]; then
+        __ini_data=()
+    fi
     for __ini_pos in "${!__ini_fields[@]}"; do
         if [[ ${__ini_values[__ini_pos]+set} ]]; then
             __ini_put "$__ini_section" "${__ini_fields[__ini_pos]}" "${__ini_values[__ini_pos]}"
@@ -198,28 +223,37 @@ ini_remove_section() {
 }
 
 ini_list_options() {
-    local -n __ini_data=$2
-    local __ini_section="[$1]"
-    local __ini_index=${__ini_data[head:$__ini_section]-}
-    local -a __ini_options=()
-    while [[ -n $__ini_index ]]; do
-        __ini_options+=("${__ini_index#*\]}")
-        __ini_index=${__ini_data[next:$__ini_index]-}
-    done
-    local IFS=' '
-    printf '%s\n' "${__ini_options[*]-}"
+    __ini_list "[$1]" "${@:2}"
 }
 
 ini_list_sections() {
-    local -n __ini_data=$1
-    local __ini_section=${__ini_data[head:]-}
+    __ini_list '' "$@"
+}
+
+# An optional indexed array receives each name as a separate element.
+# Otherwise collect names locally for the original space-separated output.
+__ini_list() {
+    local -n __ini_data=$2
+    local __ini_node=${__ini_data[head:$1]-}
     local -a __ini_names=()
-    while [[ -n $__ini_section ]]; do
-        __ini_names+=("${__ini_section:1:-1}")
-        __ini_section=${__ini_data[next:$__ini_section]-}
+    if (( $# > 2 )); then
+        (( $# == 3 )) || return 1
+        __ini_check_array "$3" a || return 1
+    fi
+    local -n __ini_result=${3-__ini_names}
+    __ini_result=()
+    while [[ -n $__ini_node ]]; do
+        if [[ -n $1 ]]; then
+            __ini_result+=("${__ini_node#*\]}")
+        else
+            __ini_result+=("${__ini_node:1:-1}")
+        fi
+        __ini_node=${__ini_data[next:$__ini_node]-}
     done
-    local IFS=' '
-    printf '%s\n' "${__ini_names[*]-}"
+    if (( $# == 2 )); then
+        local IFS=' '
+        printf '%s\n' "${__ini_names[*]-}"
+    fi
 }
 
 ini_has_section() {

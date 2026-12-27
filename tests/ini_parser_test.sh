@@ -52,6 +52,31 @@ ini_set 'One Section' first yes key
 ini_set 'One Section' second yes key
 assert_equal "$(ini_list_sections key)" 'One Section' 'lists a section with spaces once'
 
+# Array output preserves boundaries, global names and literal shell characters.
+declare -a names=(stale entries here)
+ini_set '' 'global name' value key
+ini_set 'Two *' 'key with spaces' value key
+ini_set 'Two *' 'x]*?' value key
+ini_list_sections key names > "$work_dir/list.out"
+[[ ! -s $work_dir/list.out ]] || fail 'array output printed section names'
+assert_equal "${#names[@]}" 3 'one element per section'
+assert_equal "${names[0]}" 'One Section' 'section names retain spaces'
+assert_equal "${names[1]}" '' 'global options use the empty section name'
+assert_equal "${names[2]}" 'Two *' 'section names retain wildcards'
+ini_list_options 'Two *' key names > "$work_dir/list.out"
+[[ ! -s $work_dir/list.out ]] || fail 'array output printed option names'
+assert_equal "${#names[@]}" 2 'array output replaces previous results'
+assert_equal "${names[0]}" 'key with spaces' 'option names retain spaces'
+assert_equal "${names[1]}" 'x]*?' 'option names retain wildcards and brackets'
+ini_list_options '' key names
+assert_equal "${names[0]}" 'global name' 'lists global keys in an array'
+ini_list_options missing key names
+assert_equal "${#names[@]}" 0 'missing sections clear stale output'
+before=$(declare -p key)
+if ini_list_sections key key 2>/dev/null; then fail 'accepted config as output'; fi
+assert_equal "$(declare -p key)" "$before" 'invalid output leaves input intact'
+if ini_list_options '' key 'names[0]' 2>/dev/null; then fail 'accepted a subscript as output'; fi
+
 printf 'valid=new\n==invalid\n' > "$work_dir/invalid.ini"
 before=$(declare -p ini_data)
 if ini_parse "$work_dir/invalid.ini" ini_data 2> "$work_dir/error"; then
@@ -169,6 +194,30 @@ ini_set Existing y new indexed
 ini_save "$work_dir/merge.ini" indexed
 grep -Fxq '; edited separately' "$work_dir/merge.ini" || fail 'preserves comments added after parsing'
 grep -Fxq 'y=new' "$work_dir/merge.ini" || fail 'appends to an existing section'
+
+# Parsing overlays keys, while reloading discards stale entries after validation.
+declare -A settings=()
+ini_set Old key keep settings
+ini_set Existing stale keep settings
+ini_parse "$work_dir/merge.ini" settings
+ini_has_option Old key settings || fail 'parse dropped a section absent from the file'
+ini_has_option Existing stale settings || fail 'parse dropped a key absent from the file'
+before=$(declare -p settings)
+for file in invalid missing; do
+    if ini_reload "$work_dir/$file.ini" settings 2>/dev/null; then fail "reloaded $file file"; fi
+    assert_equal "$(declare -p settings)" "$before" 'failed reload preserves values and indexes'
+done
+ini_reload "$work_dir/merge.ini" settings
+assert_equal "$(ini_list_sections settings)" 'Added Existing' 'reload follows file order'
+assert_equal "$(ini_list_options Existing settings)" 'x y' 'reload removes stale keys'
+assert_equal "$(ini_get Existing y settings)" new 'reload reads the latest values'
+ini_reload "$work_dir/empty.ini" settings
+assert_equal "${#settings[@]}" 0 'empty reload clears the configuration and indexes'
+names=(stale)
+if ini_reload "$work_dir/empty.ini" names 2>/dev/null; then fail 'reloaded into an indexed array'; fi
+assert_equal "${names[0]}" stale 'invalid reload destination stays intact'
+ini_list_sections settings names
+assert_equal "${#names[@]}" 0 'an empty configuration clears stale output'
 
 before=$(declare -p indexed)
 for invalid in '' '#comment' ';comment' 'k=v' $'k\nb'; do

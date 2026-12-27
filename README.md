@@ -25,29 +25,70 @@ To create a new file, skip `ini_parse` and save to a new path.
 
 ## API
 
-Pass the name of an associative array as the last argument to each function.
+In these examples, `config` is the name of an associative array created with
+`declare -A config=()`. The list functions accept an optional output array.
 Use an empty section name for global options, as in `ini_get '' version config`.
 
 | Example | Behavior |
 | --- | --- |
 | `ini_parse app.ini config` | Merge entries into the array. A syntax error leaves the array unchanged. |
+| `ini_reload app.ini config` | Replace all settings with the contents of the file after validation. |
 | `ini_get server port config` | Print the value. Return status 1 if the option is missing. |
 | `ini_set server port 8080 config` | Add or update an option. |
 | `ini_has_section server config` | Succeed if the section exists, even if it is empty. |
 | `ini_has_option server port config` | Succeed if the option exists, even if its value is empty. |
 | `ini_list_sections config` | Print section names in insertion order. |
+| `ini_list_sections config sections` | Store each section name in a separate element of `sections`. |
 | `ini_list_options server config` | Print option names in insertion order for the given section. |
+| `ini_list_options server config options` | Store each option name in a separate element of `options`. |
 | `ini_remove server port config` | Remove an option. Removing the last option also removes its section. |
 | `ini_remove_section server config` | Remove the section and all its options. |
 | `ini_save app.ini config` | Write to a temporary file in the destination directory, then replace the destination. |
-
-Both list functions separate names with spaces. If names can contain spaces,
-splitting the output on whitespace can break a single name into several parts.
 
 The array holds both settings and indexes. Its element count includes index
 entries. Use the functions above to change individual settings so the indexes
 stay in sync. To clear all settings and indexes, use `config=()`. The library
 reserves variable names starting with `__ini_`.
+
+### Merge or reload
+
+Use `ini_parse` to layer settings. A later file overrides matching keys and
+keeps earlier keys that the later file omits. Use `ini_reload` to start fresh
+from a single file. It drops removed keys and sections, including unsaved
+changes, and uses the file's order. Reloading an empty file clears the array.
+Both functions return status 1 for a missing file or a syntax error and leave
+the previous settings intact.
+
+```bash
+ini_parse defaults.ini config || exit 1
+ini_parse local.ini config || exit 1
+
+# Discard the local overrides and read the defaults again.
+ini_reload defaults.ini config || exit 1
+```
+
+### Iterate over names
+
+Without an output array, both list functions print space-separated names.
+For scripts, pass a separate indexed array to preserve names such as
+`Server East` and the empty string used for global options. Iterating over
+the indexes also works with empty arrays under Bash 4.3 with `set -u`.
+
+```bash
+declare -a sections=() options=()
+ini_list_sections config sections || exit 1
+for i in "${!sections[@]}"; do
+    section=${sections[i]}
+    ini_list_options "$section" config options || exit 1
+    for j in "${!options[@]}"; do
+        printf '[%s] %s\n' "$section" "${options[j]}"
+    done
+done
+```
+
+Array output replaces previous elements in insertion order and prints nothing.
+An empty list, including a missing section, clears the output array and succeeds.
+An invalid output array returns status 1.
 
 ## File format and saving
 
